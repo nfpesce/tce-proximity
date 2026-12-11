@@ -288,6 +288,7 @@ async function buildDs(name, source, geoSel = null) {
     fcBasic: new Map(s ? fc.map(r => [r.featurecode, r.bn]) : []),
     fcUnits: new Map(s ? fc.map(r => [r.featurecode, r.units]) : []),  // shipments: unidades (sbbqty) por SBB
     quotes: (await rows(`SELECT DISTINCT quotenumber q FROM raw`)).map(r => r.q),
+    quoteCountry: new Map(firsts.map(r => [r.quotenumber, r.country])),
     bidFirst: new Map(firsts.map(r => [r.bid_item, r])),
     prox: new Map(),
     overrides: {},
@@ -382,6 +383,17 @@ export function fcExists(fc) { return need().fcCsvTce.has(fc); }
 const ref = fc => ds.source !== "shipments" ? {} : { ref_fc: ds.fcRef.get(fc) ?? "", basicname: ds.fcBasic.get(fc) ?? "" };
 export function fcRevAll() { return new Map(need().fcRevAll); }
 export function fcUnits() { return new Map(need().fcUnits); }
+export async function fcRevByCountry(countries) {
+  need();
+  return revByFc(where({ multi: { country: countries } }));
+}
+export async function fcUnitsByCountry(countries) {
+  need();
+  if (ds.source !== "shipments") return new Map();
+  const w = where({ multi: { country: countries } });
+  return new Map((await rows(`SELECT featurecode, COALESCE(sum(sbb_qty), 0) AS u FROM raw WHERE ${w} GROUP BY featurecode`))
+    .map(r => [r.featurecode, r.u]));
+}
 export function fcCsvTce(fc) { return need().fcCsvTce.get(fc) ?? null; }
 export function fcDescription(fc) { return need().fcDescription.get(fc) ?? ""; }
 export function fcCsvMap() { return new Map(need().fcCsvTce); }
@@ -581,18 +593,23 @@ export async function quoteDetail(quote) {
   };
 }
 
-export function searchQuotes(text, limit = 15) {
+export function searchQuotes(text, limit = 15, countries = null) {
   need();
   const t = String(text).trim().toUpperCase();
   if (!t) return [];
-  const exact = ds.quotes.filter(x => x.toUpperCase() === t);
-  const rest = ds.quotes.filter(x => x.toUpperCase().includes(t) && x.toUpperCase() !== t).sort(cmp);
+  let list = ds.quotes;
+  if (countries && countries.length) {
+    const allowed = new Set(countries.map(v => v === BLANK ? "" : v));
+    list = list.filter(q => allowed.has(ds.quoteCountry.get(q) ?? ""));
+  }
+  const exact = list.filter(x => x.toUpperCase() === t);
+  const rest = list.filter(x => x.toUpperCase().includes(t) && x.toUpperCase() !== t).sort(cmp);
   return exact.concat(rest).slice(0, limit);
 }
 
 // ---------------------------------------------------- 3. FC ranking (proximity)
 // proximity: un valor o una lista (selección múltiple); null = todas. "up to" = k <= máximo de la lista
-export async function fcRanking(proximity = 1, criteria = "exactly", express = null, currency = null, products = null, withBids = true) {
+export async function fcRanking(proximity = 1, criteria = "exactly", express = null, currency = null, products = null, withBids = true, countries = null) {
   need();
   criteria = String(criteria).toLowerCase();
   if (criteria !== "exactly" && criteria !== "up to") throw new DataError("criteria must be 'exactly' or 'up to'");
@@ -600,7 +617,7 @@ export async function fcRanking(proximity = 1, criteria = "exactly", express = n
     : [...new Set([].concat(proximity).map(Number))].sort((a, b) => a - b);
   const cond = !prox || !prox.length ? "TRUE"
     : criteria === "up to" ? `k.k <= ${Math.max(...prox)}` : `k.k IN (${prox.join(", ")})`;
-  const wAll = where({ express, currency, products });
+  const wAll = where({ express, currency, products, multi: countries ? { country: countries } : {} });
   const kSql = `WITH n AS (SELECT rid, bid_item, featurecode, description, quotenumber, opp_label, account_label, product, value_usd
                            FROM raw WHERE ${wAll} AND tce = 'N'),
                      k AS (SELECT bid_item, CAST(count(*) AS INTEGER) AS k FROM n GROUP BY bid_item)`;
@@ -621,7 +638,8 @@ export async function fcRanking(proximity = 1, criteria = "exactly", express = n
   const scopeBids = [...new Set(scope.map(r => r.bid_item))];
   return {
     filters: { proximity: prox && prox.length ? (prox.length === 1 ? prox[0] : prox) : null, criteria, express, currency,
-               product: products && products.length ? products : null },
+               product: products && products.length ? products : null,
+               country: countries && countries.length ? countries : null },
     proximity_values: proxValues,
     configs_in_scope: scopeBids.length,
     lines_in_scope: scope.length,
@@ -638,9 +656,9 @@ export async function fcRanking(proximity = 1, criteria = "exactly", express = n
 }
 
 // ---------------------------------------------------- 4. TCE dependency
-export async function dependency(express = null, currency = null, products = null) {
+export async function dependency(express = null, currency = null, products = null, countries = null) {
   need();
-  const wAll = where({ express, currency, products });
+  const wAll = where({ express, currency, products, multi: countries ? { country: countries } : {} });
   const wTce = `${wAll} AND bid_item IN (SELECT bid_item FROM bp WHERE prox = 0)`;
   const s = (await rows(`SELECT CAST(count(DISTINCT bid_item) AS INTEGER) AS c FROM raw WHERE ${wTce}`))[0];
   const tceBids = (await rows(`SELECT DISTINCT bid_item b FROM raw WHERE ${wTce}`)).map(r => r.b);
@@ -663,7 +681,8 @@ export async function dependency(express = null, currency = null, products = nul
     }));
   }
   return {
-    filters: { express, currency, product: products && products.length ? products : null },
+    filters: { express, currency, product: products && products.length ? products : null,
+               country: countries && countries.length ? countries : null },
     tce_configs_in_scope: tceConfigs,
     tce_lines_in_scope: y.reduce((a, x) => a + x.n, 0),
     tce_value_in_scope_usd: usd(sumNum(tceBids.map(bidValue))),
@@ -672,12 +691,12 @@ export async function dependency(express = null, currency = null, products = nul
 }
 
 /** Configs full TCE que contienen el FC (detalle de una fila de dependency); null si el FC no existe */
-export async function dependencyConfigs(fc, express = null, currency = null, products = null) {
+export async function dependencyConfigs(fc, express = null, currency = null, products = null, countries = null) {
   need();
   if (!ds.fcCsvTce.has(fc)) return null;
   const list = await rows(`SELECT bid_item, arg_min(quotenumber, rid) AS quotenumber, arg_min(opp_label, rid) AS opp_label,
                              arg_min(account_label, rid) AS account_label, arg_min(product, rid) AS product
-                           FROM raw WHERE ${where({ express, currency, products })} AND featurecode = ${sq(fc)} AND tce = 'Y'
+                           FROM raw WHERE ${where({ express, currency, products, multi: countries ? { country: countries } : {} })} AND featurecode = ${sq(fc)} AND tce = 'Y'
                              AND bid_item IN (SELECT bid_item FROM bp WHERE prox = 0)
                            GROUP BY bid_item`);
   list.forEach(x => (x.v = bidValue(x.bid_item)));
@@ -708,7 +727,7 @@ export function searchFc(text, limit = 25) {
 }
 
 /** Ficha de un FC: valor TCE (archivo y efectivo), uso e impacto de cambiarlo sobre la clasificación */
-export async function fcLookup(code, express = null, currency = null) {
+export async function fcLookup(code, express = null, currency = null, countries = null) {
   need();
   let fc = String(code).trim();
   if (!ds.fcCsvTce.has(fc)) {
@@ -716,9 +735,10 @@ export async function fcLookup(code, express = null, currency = null) {
     if (!match) return null;
     fc = match;
   }
-  const f = sq(fc), w = where({ express, currency });
+  const f = sq(fc), wc = where({ multi: countries ? { country: countries } : {} });
+  const w = where({ express, currency, multi: countries ? { country: countries } : {} });
   const usage = (await rows(`SELECT CAST(count(*) AS INTEGER) AS lines, CAST(count(DISTINCT quotenumber) AS INTEGER) AS quotes,
-                               CAST(count(DISTINCT bid_item) AS INTEGER) AS bids FROM raw WHERE featurecode = ${f}`))[0];
+                               CAST(count(DISTINCT bid_item) AS INTEGER) AS bids FROM raw WHERE featurecode = ${f} AND ${wc}`))[0];
   const descriptions = (await rows(`SELECT DISTINCT description d FROM raw WHERE featurecode = ${f}`)).map(r => r.d).sort(cmp);
   const per = (await rows(`SELECT bid_item, CAST(count(*) AS INTEGER) AS l FROM raw WHERE featurecode = ${f} AND ${w} GROUP BY bid_item`))
     .map(x => ({ ...x, k: ds.prox.get(x.bid_item) ?? 0, v: bidValue(x.bid_item) }));
@@ -743,7 +763,7 @@ export async function fcLookup(code, express = null, currency = null) {
     usage: { lines: usage.lines, quotes: usage.quotes, bids: usage.bids,
              bids_in_scope: per.length, bids_in_scope_in_ranking: per.filter(x => x.k > 0).length,
              tce_configs_in_scope: per.filter(x => x.k === 0).length, rev_contrib_usd: usd(sumNum(per.map(x => x.v))) },
-    scope: { express, currency },
+    scope: { express, currency, country: countries && countries.length ? countries : null },
     impact,
   };
 }
@@ -752,7 +772,7 @@ export async function fcLookup(code, express = null, currency = null) {
 /** Combina los rankings de cada geo como DataStore.ww() de Python. perGeo: {geo: [fcRanking sin bids, dependency]}
  *  Shipments: geoList = SHIP_GEOS y revAll = {geo: Map(sbb -> rev contrib)} para mostrar la Rev Contrib de cada geo
  *  aunque el SBB no tenga configs en scope (WW_FILL_REV en Python). */
-export function combineWw(perGeo, files, prox, { geoList = GEOS, revAll = null, units = null, source = "quotes" } = {}) {
+export function combineWw(perGeo, files, prox, { geoList = GEOS, revAll = null, units = null, source = "quotes", country = null } = {}) {
   const hasUnits = !!units && Object.values(units).some(m => m.size);
   const geos = geoList.filter(g => g in perGeo);
   const combine = (part, totalKey, valueKeys) => {
@@ -802,7 +822,7 @@ export function combineWw(perGeo, files, prox, { geoList = GEOS, revAll = null, 
     x.rev_tce_rank = dr[i];
   });
   return {
-    filters: { proximity: prox.length === 1 ? prox[0] : prox },
+    filters: { proximity: prox.length === 1 ? prox[0] : prox, country: country && country.length ? country : null },
     source, geos, files, missing_geos: geoList.filter(g => !(g in perGeo)),
     proximity: p, dependency: d, has_units: hasUnits,
   };

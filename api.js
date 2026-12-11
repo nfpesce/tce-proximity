@@ -112,6 +112,7 @@ function tceParam(v) {
 }
 const values = (qs, name) => { const v = qs.getAll(name).filter(x => x && x !== "all"); return v.length ? v : null; };
 const products = qs => values(qs, "product");
+const countries = qs => values(qs, "country");
 // filtros de selección múltiple de las vistas 1 y 5 (?country=A&country=B, etc.)
 const multi = qs => Object.fromEntries(["product", "country", "forecast", "status"].map(k => [k, values(qs, k)]));
 const express = qs => opt(param(qs, "express", "all"));
@@ -159,21 +160,21 @@ async function apiImpl(url, opts = {}) {
       if (!q) throw new ApiError(404, `Quote ${seg[2]} not found`);
       return q;
     }
-    if (method === "GET" && path === "/api/search") return engine.searchQuotes(param(qs, "q", ""));
+    if (method === "GET" && path === "/api/search") return engine.searchQuotes(param(qs, "q", ""), 15, countries(qs));
     if (method === "GET" && path === "/api/fc-ranking")
-      return await engine.fcRanking(proximityParam(qs), param(qs, "criteria", "exactly"), express(qs), currency(qs), products(qs));
+      return await engine.fcRanking(proximityParam(qs), param(qs, "criteria", "exactly"), express(qs), currency(qs), products(qs), true, countries(qs));
     if (method === "GET" && path === "/api/dependency")
-      return await engine.dependency(express(qs), currency(qs), products(qs));
+      return await engine.dependency(express(qs), currency(qs), products(qs), countries(qs));
     if (method === "GET" && seg[1] === "dependency" && seg.length === 3) {
-      const r = await engine.dependencyConfigs(seg[2], express(qs), currency(qs), products(qs));
+      const r = await engine.dependencyConfigs(seg[2], express(qs), currency(qs), products(qs), countries(qs));
       if (!r) throw new ApiError(404, `Feature code ${seg[2]} not found in ${engine.currentFile()}`);
       return r;
     }
     if (method === "GET" && path === "/api/ww")
-      return engine.currentSource() === "shipments" ? await shipWw(proximityParam(qs)) : await ww(proximityParam(qs));
+      return engine.currentSource() === "shipments" ? await shipWw(proximityParam(qs), countries(qs)) : await ww(proximityParam(qs), countries(qs));
     if (method === "GET" && path === "/api/fc-search") return engine.searchFc(param(qs, "q", ""));
     if (method === "GET" && seg[1] === "fc" && seg.length === 3) {
-      const r = await engine.fcLookup(seg[2], express(qs), currency(qs));
+      const r = await engine.fcLookup(seg[2], express(qs), currency(qs), countries(qs));
       if (!r) throw new ApiError(404, `Feature code ${seg[2]} not found in ${engine.currentFile()}`);
       r.adjustment = S().overrides()[r.featurecode] ?? null;
       return r;
@@ -219,11 +220,12 @@ function wwPick() {
 }
 export function wwFileNames() { return Object.fromEntries(Object.entries(wwPick()).map(([g, f]) => [g, f.name])); }
 
-async function ww(prox) {
+async function ww(prox, country = null) {
+  const ctry = country && country.length ? [...new Set(country)].sort() : null;
   const pick = wwPick();
   if (!Object.keys(pick).length)
     throw new ApiError(428, "Choose the data files of the geos (NA, AP, LA, EMEA) to build the WW ranking.");
-  const key = JSON.stringify([Object.entries(pick).map(([g, f]) => [g, fileKey(f)]), prox, S().mapping()]);
+  const key = JSON.stringify([Object.entries(pick).map(([g, f]) => [g, fileKey(f)]), prox, ctry, S().mapping()]);
   if (wwMemo?.key === key) return wwMemo.result;
   const perGeo = {}, files = {};
   const restore = currentFileObj;
@@ -239,7 +241,7 @@ async function ww(prox) {
         S().dropStale(engine.fcCsvMap(), f.name);
       }
       await engine.applyOverrides(S().mapping());
-      perGeo[g] = [await engine.fcRanking(prox, "exactly", null, null, null, false), await engine.dependency()];
+      perGeo[g] = [await engine.fcRanking(prox, "exactly", null, null, null, false, ctry), await engine.dependency(null, null, null, ctry)];
       files[g] = f.name;
     }
   } finally {
@@ -249,15 +251,16 @@ async function ww(prox) {
       await engine.applyOverrides(S().mapping());
     }
   }
-  const result = engine.combineWw(perGeo, files, prox ?? []);
+  const result = engine.combineWw(perGeo, files, prox ?? [], { country: ctry });
   if (!prox) result.filters.proximity = null;
   wwMemo = { key, result };
   return result;
 }
 
 /** WW de shipments: las 5 geos del archivo cargado (como ShipmentStore en Python) */
-async function shipWw(prox) {
-  const key = JSON.stringify(["ship", engine.shipFile(), prox, S().mapping()]);
+async function shipWw(prox, country = null) {
+  const ctry = country && country.length ? [...new Set(country)].sort() : null;
+  const key = JSON.stringify(["ship", engine.shipFile(), prox, ctry, S().mapping()]);
   if (wwMemo?.key === key) return wwMemo.result;
   const active = engine.currentGeo(), perGeo = {}, files = {}, revAll = {}, units = {};
   try {
@@ -266,16 +269,16 @@ async function shipWw(prox) {
       await engine.selectGeo(g);
       S().dropStale(engine.fcCsvMap(), engine.shipFile());
       await engine.applyOverrides(S().mapping());
-      perGeo[g] = [await engine.fcRanking(prox, "exactly", null, null, null, false), await engine.dependency()];
+      perGeo[g] = [await engine.fcRanking(prox, "exactly", null, null, null, false, ctry), await engine.dependency(null, null, null, ctry)];
       files[g] = engine.shipFile();
-      revAll[g] = engine.fcRevAll();
-      units[g] = engine.fcUnits();
+      revAll[g] = ctry ? await engine.fcRevByCountry(ctry) : engine.fcRevAll();
+      units[g] = ctry ? await engine.fcUnitsByCountry(ctry) : engine.fcUnits();
     }
   } finally {
     await engine.selectGeo(active);
     await engine.applyOverrides(S().mapping());
   }
-  const result = engine.combineWw(perGeo, files, prox ?? [], { geoList: engine.SHIP_GEOS, revAll, units, source: "shipments" });
+  const result = engine.combineWw(perGeo, files, prox ?? [], { geoList: engine.SHIP_GEOS, revAll, units, source: "shipments", country: ctry });
   if (!prox) result.filters.proximity = null;
   wwMemo = { key, result };
   return result;

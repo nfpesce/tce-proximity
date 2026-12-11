@@ -84,6 +84,8 @@ button, input, select { font: inherit; color: inherit; }
 .seg button.on::before { content: "✓"; margin-right: 5px; }
 .seg button:not(.on):hover { background: var(--accent-soft); color: var(--text); }
 .filebox select { max-width: 280px; }
+#country-select { max-width: 170px; }
+#country-select.filtered { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 
 /* ---------- controls ---------- */
 .btn {

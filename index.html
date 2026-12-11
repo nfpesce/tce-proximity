@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TCE Proximity</title>
   <meta name="description" content="TCE Proximity dashboard. Quote and shipment files are processed locally in your browser and never uploaded.">
-  <link rel="stylesheet" href="styles.css?v=1.02-1794233509">
+  <link rel="stylesheet" href="styles.css?v=1.03-1796998213">
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
       <span class="logo">TCE</span>
       <div>
-        <h1>TCE Proximity <span class="ver" title="Version and date/time of the last code change">V1.02 2026-11-09 11:11 AM</span></h1>
+        <h1>TCE Proximity <span class="ver" title="Version and date/time of the last code change">V1.03 2026-12-11 11:10 AM</span></h1>
         <div class="sub" id="meta-line">No file open</div>
       </div>
     </div>
@@ -32,6 +32,8 @@
       </div>
       <label for="geo-select" id="geo-label" class="geo-label" hidden>Geo</label>
       <select id="geo-select" hidden title="Shipments geo (Europe + META = EMEA of quotes)"></select>
+      <label for="country-select" id="country-label">Country</label>
+      <select id="country-select" title="Filter every sheet exclusively by country (default: All countries)"><option value="">All countries</option></select>
       <span class="local-badge" title="The file is processed in this browser and never uploaded">Local data</span>
       <span class="file-name" id="file-name">No file open</span>
       <select id="file-select" hidden title="Quotes file (geo) of the open data folder"></select>
@@ -47,6 +49,6 @@
   <div id="loading" class="loading" hidden><div class="spinner"></div><span id="loading-text">Loading…</span></div>
   <div id="toast" class="toast" hidden></div>
 
-  <script type="module" src="app.js?v=1.02-1794233509"></script>
+  <script type="module" src="app.js?v=1.03-1796998213"></script>
 </body>
 </html>

@@ -21,7 +21,7 @@ import { api as localApi, exportUrl, loadFile as localLoad, initEngine, pickFile
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
 const view = $("#view");
-const state = { meta: null, rankingOpen: {}, fcOpen: {}, depOpen: {}, sorts: {} };
+const state = { meta: null, country: "", rankingOpen: {}, fcOpen: {}, depOpen: {}, sorts: {} };
 
 // ---------------------------------------------------------------- utils
 function esc(v) {
@@ -317,6 +317,36 @@ async function downloadLink(url) {
   try { await exportUrl(url); } catch (e) { toast(e.message, true); } finally { loading(false); }
 }
 
+// Selector global de país (encabezado): filtra todas las hojas exclusivamente por país ("" = todos)
+function drawCountry() {
+  const sel = $("#country-select");
+  if (!sel) return;
+  const vals = state.meta?.country_values || [];
+  if (state.country && !vals.includes(state.country)) state.country = "";
+  sel.innerHTML = `<option value="">All countries</option>` + vals.map(c => `<option value="${esc(c)}"${c === state.country ? " selected" : ""}>${esc(c)}</option>`).join("");
+  sel.disabled = !state.meta;
+  sel.classList.toggle("filtered", !!state.country);
+}
+function drawMetaLine() {
+  const m = state.meta;
+  if (!m) return;
+  const ctry = state.country ? ` · Country: ${state.country}` : "";
+  $("#meta-line").textContent = (isShip()
+    ? `Shipments ${m.geo} · ${m.file} · ${fmt(m.rows)} SBB rows · ${fmt(m.quotes)} orders · ${fmt(m.bids)} configs (${fmt(m.tce_configs)} full TCE) · ${usdShort(m.value_usd)} · ship date ${m.contract_start_min} → ${m.contract_start_max}`
+    : `${m.file} · ${fmt(m.rows)} lines · ${fmt(m.quotes)} bids · ${fmt(m.bids)} bid-items (${fmt(m.tce_configs)} full TCE) · ${usdShort(m.value_usd)} · contract start ${m.contract_start_min} → ${m.contract_start_max}`) + ctry;
+}
+function appendCountry(qsp) {
+  if (state.country) qsp.append("country", state.country);
+  return qsp;
+}
+$("#country-select")?.addEventListener("change", e => {
+  state.country = e.target.value;
+  drawCountry();
+  drawMetaLine();
+  state.rankingOpen = {}; state.fcOpen = {}; state.depOpen = {};
+  render();
+});
+
 // ---------------------------------------------------------------- archivo CSV (local)
 // Origen de datos (Quotes / Shipments): lo define el archivo abierto (el CSV de shipments se reconoce por sus columnas)
 const TAB_TEXT = {
@@ -339,14 +369,13 @@ function drawSource() {
 async function loadMeta() {
   try {
     state.meta = await api("/api/meta");
-    const m = state.meta;
-    $("#meta-line").textContent = isShip()
-      ? `Shipments ${m.geo} · ${m.file} · ${fmt(m.rows)} SBB rows · ${fmt(m.quotes)} orders · ${fmt(m.bids)} configs (${fmt(m.tce_configs)} full TCE) · ${usdShort(m.value_usd)} · ship date ${m.contract_start_min} → ${m.contract_start_max}`
-      : `${m.file} · ${fmt(m.rows)} lines · ${fmt(m.quotes)} bids · ${fmt(m.bids)} bid-items (${fmt(m.tce_configs)} full TCE) · ${usdShort(m.value_usd)} · contract start ${m.contract_start_min} → ${m.contract_start_max}`;
-    $("#file-name").textContent = m.file;
+    drawCountry();
+    drawMetaLine();
+    $("#file-name").textContent = state.meta.file;
     drawAdjBanner();
   } catch (e) {
     state.meta = null;
+    drawCountry();
     $("#meta-line").textContent = "No file open";
   }
   drawSource();
@@ -444,7 +473,7 @@ async function renderRanking(params) {
   const p = commonParams(params);
   const prox = params.get("prox") || "";
   const q = params.get("q") || "";
-  const multi = multiParams(params, ["countries", "forecasts", "statuses"]);
+  const multi = multiParams(params, state.country ? ["forecasts", "statuses"] : ["countries", "forecasts", "statuses"]);
   view.innerHTML = `
     <div class="view-head"><h2>TCE Proximity Classification</h2>
       <span class="hint">${linesHint(p.tce)} Click a ${L.item} to see its detail.</span></div>
@@ -467,7 +496,7 @@ async function renderRanking(params) {
   $("#f-currency").onchange = e => { p.currency = e.target.value; go(); };
   $("#f-tce").onchange = e => { p.tce = e.target.value; go({ prox: "" }); };
   wireMultiFields(multi, sel => go(multiHash(sel)));
-  const qs = multiQs(new URLSearchParams(filterQs(p)), multi).toString();
+  const qs = appendCountry(multiQs(new URLSearchParams(filterQs(p)), multi)).toString();
   let t; $("#f-q").oninput = () => {
     clearTimeout(t);
     t = setTimeout(() => { go({}, true); if (data) drawRanking(data, prox, $("#f-q").value.trim()); }, 200);
@@ -623,7 +652,7 @@ async function renderQuote(quote, params) {
     t = setTimeout(async () => {
       const v = e.target.value.trim();
       if (v.length < 4) return;
-      const list = await localApi(`/api/search?q=${encodeURIComponent(v)}`).catch(() => []);
+      const list = await localApi(`/api/search?q=${encodeURIComponent(v)}${state.country ? "&country=" + encodeURIComponent(state.country) : ""}`).catch(() => []);
       $("#q-list").innerHTML = list.map(x => `<option value="${esc(x)}">`).join("");
     }, 200);
   };
@@ -649,7 +678,10 @@ async function renderQuote(quote, params) {
       ${hv("Created", h.created)}${hv("Type", `${h.quotetype} · ${h.fulfillment}`)}
       ${hv("Total quote (final price)", `${money(h.total_final_price)} ${h.currency}`)}${hv("Quote value (USD)", h.value_usd == null ? "" : "$" + money(h.value_usd))}
       ${hv("End customer", h.end_customer)}`;
+  const ctryMismatch = state.country && (h.country || "(blank)") !== state.country
+    ? `<div class="adj-banner"><strong>Country filter active (${esc(state.country)}):</strong> this ${L.quoteLow} belongs to <strong>${esc(h.country || "(blank)")}</strong>.</div>` : "";
   $("#body").innerHTML = `
+    ${ctryMismatch}
     <div class="header-grid">${headerHtml}
     </div>
     <div class="toolbar">
@@ -749,7 +781,7 @@ async function renderFc(params) {
   ["#f-express", "#f-currency"].forEach(s => $(s).onchange = () => go());
   wireMultiFields(multi, go);
   $$("[data-remove]", $("#sel-prox")).forEach(b => b.onclick = () => go(multi, proxSel.filter(x => x !== b.dataset.remove)));
-  const qsp = multiQs(new URLSearchParams({ express: p.express, currency: p.currency }), multi);
+  const qsp = appendCountry(multiQs(new URLSearchParams({ express: p.express, currency: p.currency }), multi));
   (proxSel.length ? proxSel : ["all"]).forEach(x => qsp.append("proximity", x));
   const qs = qsp.toString();
   $("#export").onclick = () => downloadLink(`/api/export/fc-ranking.xlsx?${qs}`);
@@ -831,7 +863,7 @@ async function renderDependency(params) {
     ...multiHash(sel), ...extra });
   ["#f-express", "#f-currency"].forEach(s => $(s).onchange = () => go());
   wireMultiFields(multi, go);
-  const qs = multiQs(new URLSearchParams({ express: p.express, currency: p.currency }), multi).toString();
+  const qs = appendCountry(multiQs(new URLSearchParams({ express: p.express, currency: p.currency }), multi)).toString();
   $("#export").onclick = () => downloadLink(`/api/export/dependency.xlsx?${qs}`);
 
   let data;
@@ -918,7 +950,7 @@ async function renderWw(params) {
     <div id="body"><div class="empty">Loading… (the first time, each geo file is read from disk; this can take a minute)</div></div>`;
   const go = (extra = {}) => setHash("ww", "", { prox: proxSel.length ? proxSel.join("|") : "all", part: part === "dependency" ? "dependency" : "", ...extra });
   $$(".chip[data-part]").forEach(c => c.onclick = () => go({ part: c.dataset.part === "dependency" ? "dependency" : "" }));
-  const qsp = new URLSearchParams();
+  const qsp = appendCountry(new URLSearchParams());
   (proxSel.length ? proxSel : ["all"]).forEach(x => qsp.append("proximity", x));
   const qs = qsp.toString();
   $("#export").onclick = () => downloadLink(`/api/export/ww.xlsx?${qs}`);
@@ -971,7 +1003,8 @@ async function renderWw(params) {
   const getWw = (r, k) => { const v = pathGet(r, k); return v === undefined && k.includes(".") ? 0 : v; };
   const LIMIT = 300;
   let showAll = false;
-  const sources = (isShip() ? (geos.length ? `<span class="sel-chip" title="${esc(data.files[geos[0]])}">All geos: ${esc(data.files[geos[0]])}</span>` : "")
+  const sources = (state.country ? `<span class="sel-chip">Country: ${esc(state.country)}</span>` : "")
+    + (isShip() ? (geos.length ? `<span class="sel-chip" title="${esc(data.files[geos[0]])}">All geos: ${esc(data.files[geos[0]])}</span>` : "")
     : geos.map(g => `<span class="sel-chip" title="${esc(data.files[g])}">${esc(g)}: ${esc(data.files[g])}</span>`).join(""))
     + (data.missing_geos.length ? ` <span class="muted">No file for ${esc(data.missing_geos.join(", "))}</span>` : "");
   const draw = () => {
@@ -1058,7 +1091,9 @@ const BID_COLS_S = BID_COLS_Q.filter(c => c.key !== "sales_rep").map(c => ({ ...
 
 async function renderBids(params) {
   const p = commonParams(params);
-  const multi = multiParams(params, isShip() ? ["products", "countries", "forecasts", "statuses"] : ["products", "countries", "forecasts"]);
+  const multi = multiParams(params, state.country
+    ? (isShip() ? ["products", "forecasts", "statuses"] : ["products", "forecasts"])
+    : (isShip() ? ["products", "countries", "forecasts", "statuses"] : ["products", "countries", "forecasts"]));
   const BID_COLS = isShip() ? BID_COLS_S : BID_COLS_Q;
   view.innerHTML = `
     <div class="view-head"><h2>${isShip() ? "Config Ranking" : "Bid-Item Ranking"}</h2>
@@ -1080,7 +1115,7 @@ async function renderBids(params) {
   $("#f-currency").onchange = e => go({ currency: e.target.value });
   $("#f-tce").onchange = e => go({ tce: e.target.value });
   wireMultiFields(multi, sel => go(multiHash(sel)));
-  const qs = multiQs(new URLSearchParams(filterQs(p)), multi).toString();
+  const qs = appendCountry(multiQs(new URLSearchParams(filterQs(p)), multi)).toString();
   $("#export").onclick = () => downloadLink(`/api/export/bids.xlsx?${qs}`);
 
   let data;
@@ -1223,7 +1258,7 @@ async function renderAdjustments(fc) {
 
   const loadCard = async () => {
     let d;
-    try { d = await api(`/api/fc/${encodeURIComponent(fc)}`); }
+    try { d = await api(`/api/fc/${encodeURIComponent(fc)}${state.country ? "?country=" + encodeURIComponent(state.country) : ""}`); }
     catch (e) { $("#fc-card").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
     const u = d.usage;
     let sel = d.tce;
@@ -1246,7 +1281,7 @@ async function renderAdjustments(fc) {
             <div><div class="k">Current TCE</div>${tceBadge(d.tce)}${d.adjusted ? ' <span class="adj-tag">adjusted</span>' : ""}</div>
           </div>
         </div>
-        <div class="fc-usage">Used in ${fmt(u.lines)} ${isShip() ? "rows" : "lines"} · ${fmt(u.quotes)} ${L.bidsWord} · ${fmt(u.bids)} ${L.items} · rev contrib ${usdShort(u.rev_contrib_usd)}.
+        <div class="fc-usage">${state.country ? `<strong>Country: ${esc(state.country)}</strong> · ` : ""}Used in ${fmt(u.lines)} ${isShip() ? "rows" : "lines"} · ${fmt(u.quotes)} ${L.bidsWord} · ${fmt(u.bids)} ${L.items} · rev contrib ${usdShort(u.rev_contrib_usd)}.
           Of those ${L.items}, ${fmt(u.bids_in_scope_in_ranking)} are in the ranking (not TCE yet) and ${fmt(u.tce_configs_in_scope)} are full TCE configs.</div>
         ${d.adjustment ? `<div class="fc-usage">Adjusted on ${esc(d.adjustment.updated.replace("T", " "))}${d.adjustment.note ? ` — “${esc(d.adjustment.note)}”` : ""}</div>` : ""}
         <div class="k section-k">New TCE value</div>
